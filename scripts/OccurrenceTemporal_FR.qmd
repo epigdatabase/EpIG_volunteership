@@ -1,0 +1,220 @@
+---
+title: "Occurrence Temporal Coverage"
+author: "Francisco Riaño"
+date: "today"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    theme: "cosmo"
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+## Scope
+
+This document will describe when the occurrences represented in EpIG-DB were collected or observed. Collection dates describe the timing of the underlying records, rather than the date on which they were added to the database.
+
+The first step checks the available data fields. No dates are parsed or excluded at this stage. A value being present does not mean it is a valid or usable date.
+
+The analysis starts from the complete occurrence product, including records without usable coordinates. Each later figure will report its date eligibility rules and the number of records included and excluded. Formally named species, morphospecies, and hybrids will remain distinguishable when species counts are introduced. 
+
+### Loading Data
+
+```{r}
+#| label: setup-temporal
+#| echo: false
+
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+library(here)
+
+dbPath <- here::here(
+  "data", 
+  "Occurrences_visualization", 
+  "db_EpIG2_clean_all.rds"
+)
+
+if (!file.exists(dbPath)) {
+  stop("Occurrence database not found. Check the project root and local data folder.")
+}
+
+db <- readRDS(dbPath)
+```
+
+## Stage 1: Inspect the Datafields
+
+The candidate fields below are checked by name. An unavailable field may have an alternative name in the database; this table does not assume otherwise. Example values are distinct non-empty entries shown only to inspect formatting. They are not a random sample or evidence of the full range of date formats.
+
+```{r}
+#| label: audit-temporal fields
+#| echo: false
+
+# inspect date fields before selecting a year-extraction rule.
+temporal_candidate_fields <- c(
+  "eventDate", "year", "month", "day", "verbatimEventDate"
+)
+
+# purrr::map_dfr() applies a function to every element of a list or vector and stacks (row binds) the resulting data frames into a single data frame
+temporal_field_audit <- purrr::map_dfr(
+  temporal_candidate_fields,
+  function(field) {
+    # Keep unavailable fields in the table rather than silently dropping them.
+    if (!field %in% names(db)) {
+      return(tibble(
+        Field = field, 
+        Available = FALSE, 
+        Class = NA_character_, 
+        Records_with_value = NA_integer_, 
+        Completeness_percent = NA_real_, 
+        Distinct_values = NA_integer_, 
+        Examples = NA_character_
+      ))
+    }
+    # treat NA and whitespace-only strings as missing.
+    values <- stringr::str_squish(as.character(db[[field]]))
+    present <- !is.na(values) & values != ""
+    distinct_values <- unique(values[present])
+    
+    tibble(
+      Field = field, 
+      Available = TRUE, 
+      Class = paste(class(db[[field]]), collapse = ", "), 
+      Records_with_value = sum(present), 
+      Completeness_percent = if (nrow(db) > 0) {
+        100*sum(present)/nrow(db)
+      } else {
+        NA_real_
+      }, 
+      Distinct_values = length(distinct_values), 
+      Examples = paste(head(distinct_values, 5), collapse = ", ")
+    )
+  }
+)
+```
+
+Table @tbl-temporal-fields reports field presence and completeness in the full database. Completeness percentages measure the presence of a value, not date validity. The results will guide the next step: handling date formats, partial dates, intervals, and any mismatch between date and year fields. 
+
+```{r}
+#| label: tbl-temporal-fields
+#| echo: false
+#| tbl-cap: "Availability and value completeness of candidate temporal fields in the full occurrence database."
+
+temporal_field_audit |>
+  knitr::kable(
+    format = "html",
+    col.names = c(
+      "Field", "Available", "Class", "Records with value",
+      "Completeness (%)", "Distinct values", "Example values"
+    ),
+    align = c("l", "l", "l", "r", "r", "r", "l"),
+    digits = 1,
+    format.args = list(big.mark = ",")
+  ) |>
+  kableExtra::kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed", "responsive"),
+    full_width = FALSE
+  )
+#print(temporal_field_audit, width = 160)
+```
+## Temporal Coverage by Data Source
+
+Records are grouped by collection or observation decade and source group. Records without a usable year were excluded from this but retained in the completeness reporting. 
+
+```{r}
+#| label: prepare-records-by-decade
+#| echo: false
+
+# Prepare dated records from the full database, without geographic filtering. 
+temporal_records <- db |>
+  transmute(
+    year = as.integer(
+      na_if(stringr::str_squish(as.character(year)), "")
+    ),
+    source_group = stringr::str_to_lower(
+      stringr::str_squish(as.character(source_group))
+    ),
+    source_group = replace_na(
+      na_if(source_group, ""), "unknown"
+    )
+  ) |>
+  filter(!is.na(year))
+
+# Check the year range established during the audit.
+stopifnot(
+  all(temporal_records$year >= 1L),
+  all(temporal_records$year <= 2026L)
+)
+
+# Round each year down to the beginning of its decade:
+# for example, 1986 becomes 1980.
+records_by_decade <- temporal_records |>
+  mutate(decade = (year %/% 10L) * 10L) |>
+  count(decade, source_group, name = "Records")
+
+source_palette <- c(
+  repositories = "#0072B2",
+  researchers = "#D55E00",
+  herbaria = "#009E73",
+  literature = "#CC79A7",
+  unknown = "grey60"
+)
+
+# Prevent unexpected source labels from being silently omitted.
+stopifnot(
+  all(records_by_decade$source_group %in% names(source_palette)),
+  sum(records_by_decade$Records) == nrow(temporal_records)
+)
+```
+
+```{r}
+#| label: fig-records-by-decade
+#| echo: false
+#| fig-cap: "Temporal distribution of occurrence records by decade and source group. Records without a usable year are excluded."
+#| fig-width: 11
+#| fig-height: 6
+#| fig-format: png
+#| dpi: 300
+
+ggplot(
+  records_by_decade, 
+  aes(x = decade, y = Records, fill = source_group)
+) + 
+  geom_col(width = 9) +
+  scale_fill_manual(
+    values = source_palette,
+    labels = stringr::str_to_title,
+    name = "Source group"
+  ) +
+  scale_x_continuous(
+    breaks = scales::breaks_width(20)
+  ) +
+  scale_y_continuous(
+    labels = scales::label_number(big.mark = ","),
+    expand = expansion(mult = c(0, 0.05))
+  ) +
+  labs(
+    title = "Temporal coverage of EpIG-DB occurrence records",
+    subtitle = "Collection or observation decade, by source group",
+    x = "Decade starting year",
+    y = "Occurrence records",
+    caption = paste0(
+      scales::comma(nrow(temporal_records)),
+      " dated records; ",
+      scales::comma(nrow(db) - nrow(temporal_records)),
+      " records excluded because year is missing.\n",
+      "The 2020s decade is incomplete."
+    )
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom",
+    plot.caption = element_text(hjust = 0)
+  )
+```

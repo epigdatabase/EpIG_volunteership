@@ -1450,7 +1450,7 @@ We'll start with **species richness per existing 100-km hexagonal cell**. The ca
 |Richness per hexagonal cell|Species recorded at a common spatial scale.|
 |Rarefaction or coverage standardization|Diversity compared at a common sample size or sampling completeness; supported by iNEXT.|
 
-**Grid-cell richness still dpeneds on collecting effort**. It supplements the province map; it is not a complete sampling correction. Also, cells clipped at the Neotropical boundary cover less area than interior cells. 
+**Grid-cell richness still depends on collecting effort**. It supplements the province map; it is not a complete sampling correction. Also, cells clipped at the Neotropical boundary cover less area than interior cells. 
 
 #### 5.1: Species Richness at a Common Spatial Scale
 
