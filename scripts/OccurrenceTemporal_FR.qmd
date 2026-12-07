@@ -20,7 +20,7 @@ This document will describe when the occurrences represented in EpIG-DB were col
 
 The first step checks the available data fields. No dates are parsed or excluded at this stage. A value being present does not mean it is a valid or usable date.
 
-The analysis starts from the complete occurrence product, including records without usable coordinates. Each later figure will report its date eligibility rules and the number of records included and excluded. Formally named species, morphospecies, and hybrids will remain distinguishable when species counts are introduced. 
+The analysis starts from the complete occurrence product, including records without usable coordinates. Each later figure will report its date eligibility rules and the number of records included and excluded. Formally named species, morphospecies, and hybrids will remain distinguishable when species counts are introduced.
 
 ### Loading Data
 
@@ -46,7 +46,7 @@ if (!file.exists(dbPath)) {
 db <- readRDS(dbPath)
 ```
 
-## Stage 1: Inspect the Datafields
+## Stage 1: Inspect the Data Fields
 
 The candidate fields below are checked by name. An unavailable field may have an alternative name in the database; this table does not assume otherwise. Example values are distinct non-empty entries shown only to inspect formatting. They are not a random sample or evidence of the full range of date formats.
 
@@ -97,7 +97,7 @@ temporal_field_audit <- purrr::map_dfr(
 )
 ```
 
-Table @tbl-temporal-fields reports field presence and completeness in the full database. Completeness percentages measure the presence of a value, not date validity. The results will guide the next step: handling date formats, partial dates, intervals, and any mismatch between date and year fields. 
+Table @tbl-temporal-fields reports field presence and completeness in the full database. Completeness percentages measure the presence of a value, not date validity. The results will guide the next step: handling date formats, partial dates, intervals, and any mismatch between date and year fields.
 
 ```{r}
 #| label: tbl-temporal-fields
@@ -121,9 +121,10 @@ temporal_field_audit |>
   )
 #print(temporal_field_audit, width = 160)
 ```
+
 ## Temporal Coverage by Data Source
 
-Records are grouped by collection or observation decade and source group. Records without a usable year were excluded from this but retained in the completeness reporting. 
+Records are grouped by collection or observation decade and source group. Records without a usable year were excluded from this but retained in the completeness reporting.
 
 ```{r}
 #| label: prepare-records-by-decade
@@ -157,11 +158,11 @@ records_by_decade <- temporal_records |>
   count(decade, source_group, name = "Records")
 
 source_palette <- c(
-  repositories = "#0072B2",
-  researchers = "#D55E00",
-  herbaria = "#009E73",
-  literature = "#CC79A7",
-  unknown = "grey60"
+  repositories = "#3F345B",
+  researchers = "#DDE6F3",
+  herbaria = "#7FA4C8",
+  literature = "#8FB79B",
+  unknown = "#B59BC8"
 )
 
 # Prevent unexpected source labels from being silently omitted.
@@ -217,4 +218,267 @@ ggplot(
     legend.position = "bottom",
     plot.caption = element_text(hjust = 0)
   )
+```
+
+## Stage 2: Screen Collection Years
+
+The `year` field is the plotting year. A usable year is a four-digit integer from 1000 through the year of rendering. Blank and missing years are excluded, along with years outside this range on in a different format. 
+
+The date cross-check compares `year` with the leading year in `eventDate`. For an interval this checks the start year. The comparison leaves the plotting year eligibility rule unchanged. 
+
+```{r}
+#| label: prepare-temporal-records
+#| echo: false
+
+occurrences <- tibble::as_tibble(db)
+normalize_name <- function(x) {
+  str_to_lower(na_if(str_squish(as.character(x)), ""))
+}
+
+current_year <- as.integer(format(Sys.Date(), "%Y"))
+palette_epig <- c("#DDE6F3", "#7FA4C8", "#B59BC8", "#D08AB6",
+                  "#8FB79B", "#6A5A8F", "#3F345B")
+source_colors <- c(
+  Repositories = "#7FA4C8",
+  Herbaria = "#8FB79B",
+  Researchers = "#6A5A8F",
+  Literature = "#D08AB6",
+  "Other or missing" = "#B59BC8"
+)
+plot_theme <- theme_minimal(base_size = 11) +
+  theme(
+    text = element_text(colour = palette_epig[7]),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom",
+    plot.caption = element_text(hjust = 0)
+  )
+
+temporal_fields <- c("year", "eventDate", "source_group", "taxonRank", "scientificName")
+for (field in setdiff(temporal_fields, names(occurrences))) {
+  occurrences[[field]] <- rep(NA_character_, nrow(occurrences))
+}
+
+occurrence_summary <- occurrences |>
+  transmute(
+    year_text = normalize_name(.data$year),
+    year = as.integer(str_extract(year_text, "^[0-9]{4}$")),
+    year_status = case_when(
+      is.na(year_text) ~ "Missing year",
+      between(year, 1000L, current_year) ~ "Usable year",
+      TRUE ~ "Invalid or out-of-range year"
+    ),
+    event_date = normalize_name(.data$eventDate),
+    event_year = as.integer(str_extract(event_date, "^[0-9]{4}(?=$|[-/])")),
+    source = str_to_title(normalize_name(.data$source_group)),
+    source = if_else(source %in% names(source_colors), source, "Other or missing"),
+    taxon_rank = normalize_name(.data$taxonRank),
+    species = normalize_name(.data$scientificName),
+    taxonomic_group = case_when(
+      taxon_rank == "morphospecies" ~ "Morphospecies",
+      taxon_rank == "hybrid" ~ "Hybrids",
+      taxon_rank %in% c("species", "subspecies", "variety", "form") &
+        !is.na(species) ~ "Formally named species",
+      TRUE ~ "Other ranks or missing species name"
+    )
+  )
+
+dated_records <- occurrence_summary |>
+  filter(year_status == "Usable year")
+year_screening <- occurrence_summary |>
+  count(year_status, name = "Records")
+date_comparison <- dated_records |>
+  count(
+    result = case_when(
+      is.na(event_date) ~ "eventDate missing",
+      is.na(event_year) ~ "No leading year in eventDate",
+      event_year == year ~ "Years agree",
+      TRUE ~ "Years differ"
+    ),
+    name = "Records"
+  )
+
+dated_caption <- sprintf(
+  "%s records included. %s excluded by year screening.",
+  scales::comma(nrow(dated_records)),
+  scales::comma(nrow(occurrence_summary) - nrow(dated_records))
+)
+```
+
+Table @tbl-year-screening summarizes year eligibility for the full database. Table @tbl-event-year-comparison uses only records with a usable `year`. 
+
+```{r}
+#| label: tbl-year-screening
+#| tbl-cap: "Collection-year screening for all occurrence records."
+#| echo: false
+
+year_screening |>
+  complete(
+    year_status = c("Usable year", "Missing year", "Invalid or out-of-range year"),
+    fill = list(Records = 0L)
+  ) |>
+  arrange(desc(Records)) |>
+  mutate(`Records (%)` = if (sum(Records) > 0) 100 * Records / sum(Records) else NA_real_) |>
+  rename(Status = year_status) |>
+  knitr::kable(digits = 2, format.args = list(big.mark = ","))
+```
+```{r}
+#| label: tbl-event-year-comparison
+#| tbl-cap: "Comparison of year and the leading eventDate year among records with a usable year."
+#| echo: false
+
+date_comparison |>
+  complete(
+    result = c("Years agree", "Years differ", "eventDate missing",
+               "No leading year in eventDate"),
+    fill = list(Records = 0L)
+  ) |>
+  arrange(desc(Records)) |>
+  mutate(`Records (%)` = if (sum(Records) > 0) 100 * Records / sum(Records) else NA_real_) |>
+  rename(Comparison = result) |>
+  knitr::kable(digits = 2, format.args = list(big.mark = ","))
+```
+## Stage 3: Temporal Coverage and Species Accumulation
+
+### Records per Year
+
+Figure @fig-records-year shows annual counts. Years between the first and last usable years remain on the axis, including years with zero records. The most recent years may have incomplete coverage. 
+
+```{r}
+#| label: fig-records-year
+#| fig-cap: "Occurrence records per collection year."
+#| fig-width: 9
+#| fig-height: 4.5
+#| echo: false
+#| results: asis
+
+years <- if (nrow(dated_records) > 0) {
+  seq.int(min(dated_records$year), max(dated_records$year))
+} else {
+  integer()
+}
+
+annual_records <- dated_records |>
+  count(year, name = "records") |>
+  complete(year = years, fill = list(records = 0L)) |>
+  arrange(year)
+
+if (nrow(annual_records) > 0) {
+  print(
+    ggplot(annual_records, aes(year, records)) +
+      geom_col(width = 0.9, fill = palette_epig[6]) +
+      scale_y_continuous(labels = scales::label_comma()) +
+      labs(x = "Collection year", y = "Occurrence records", caption = dated_caption) +
+      plot_theme
+  )
+} else {
+  cat("No records have a usable collection year.\n\n")
+}
+```
+
+### Records per Decade by Source Group 
+
+Figure @fig-records-decade uses the same records as the annual plot. Each bar starts at the first year of its decade and stacks the counts from each source group. The first and last decades may cover fewer than ten years . 
+
+```{r}
+#| label: fig-records-decade
+#| fig-cap: "Occurrence records per collection decade, stacked by source group."
+#| fig-width: 9
+#| fig-height: 4.8
+#| echo: false
+#| results: asis
+
+decade_records <- dated_records |>
+  count(decade = 10L * (year %/% 10L), source, name = "records") |>
+  mutate(source = factor(source, levels = names(source_colors)))
+
+if (nrow(decade_records) > 0) {
+  print(
+    ggplot(decade_records, aes(decade, records, fill = source)) +
+      geom_col(width = 9) +
+      scale_fill_manual(values = source_colors) +
+      scale_y_continuous(labels = scales::label_comma()) +
+      labs(x = "Start of collection decade", y = "Occurrence records",
+           fill = "Source group", caption = dated_caption) +
+      plot_theme
+  )
+} else {
+  cat("No records have a usable collection year.\n\n")
+}
+```
+
+### Cumulative Records and Species
+
+Figure @fig-temporal-accumulation shows all dated records in the first panel and cumulative observed species in the second. The species key is the cleaned `scientificName` field, which the taxonomy audit identified as already reduced to species level across species, subspecies, varieties, and forms. Table @tbl-dated-taxonomic-groups shows which dated records can contribute to species accumulation. 
+
+`vegan::specaccum(method = "collector")` adds the year-by-species matrix in chronological order. A flat section can reflect limited sampling or repeated records of known species. The curve describes observed accumulation under uneven sampling effort. 
+
+```{r}
+#| label: tbl-dated-taxonomic-groups
+#| tbl-cap: "Taxonomic groups among dated records. Only formally named species contribute to the species curve."
+#| echo: false
+
+dated_records |>
+  count(taxonomic_group, name = "Records", sort = TRUE) |>
+  rename(`Taxonomic group` = taxonomic_group) |>
+  knitr::kable(format.args = list(big.mark = ","))
+```
+
+```{r}
+#| label: fig-temporal-accumulation
+#| fig-cap: "Cumulative occurrence records and cumulative observed species by collection year. The panels use separate vertical scales."
+#| fig-width: 9
+#| fig-height: 6
+#| echo: false
+#| results: asis
+
+dated_species <- dated_records |>
+  filter(taxonomic_group == "Formally named species") |>
+  distinct(year, species)
+
+if (nrow(annual_records) > 0) {
+  species_curve <- tibble(year = integer(), species_total = integer())
+  if (nrow(dated_species) > 0) {
+    year_species <- stats::xtabs(~ year + species, data = dated_species)
+    species_total <- if (nrow(year_species) == 1L) {
+      # With one sampled year, all species enter in that year.
+      ncol(year_species)
+    } else {
+      vegan::specaccum(year_species, method = "collector")$richness
+    }
+    species_curve <- tibble(
+      year = as.integer(rownames(year_species)),
+      species_total = species_total
+    )
+  }
+
+  accumulation_data <- annual_records |>
+    left_join(species_curve, by = "year") |>
+    mutate(
+      `Occurrence records` = cumsum(as.double(records)),
+      `Observed species` = cummax(coalesce(species_total, 0))
+    ) |>
+    select(year, `Occurrence records`, `Observed species`) |>
+    pivot_longer(-year, names_to = "measure", values_to = "cumulative") |>
+    mutate(measure = factor(measure, levels = c("Occurrence records", "Observed species")))
+
+  species_caption <- sprintf(
+    "%s dated records contribute to the species curve.",
+    scales::comma(sum(dated_records$taxonomic_group == "Formally named species"))
+  )
+  accumulation_plot <- ggplot(accumulation_data, aes(year, cumulative, colour = measure)) +
+    facet_wrap(vars(measure), ncol = 1, scales = "free_y") +
+    scale_colour_manual(values = palette_epig[c(6, 7)], guide = "none") +
+    scale_y_continuous(labels = scales::label_comma()) +
+    labs(x = "Collection year", y = "Cumulative total",
+         caption = paste(dated_caption, species_caption, sep = "\n")) +
+    plot_theme
+
+  if (length(years) > 1) {
+    print(accumulation_plot + geom_step(direction = "hv", linewidth = 0.9))
+  } else {
+    print(accumulation_plot + geom_point(size = 2))
+  }
+} else {
+  cat("No records have a usable collection year.\n\n")
+}
 ```
