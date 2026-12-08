@@ -12,6 +12,8 @@ format:
 execute:
   warning: false
   message: false
+params:
+  epilist_csv: "data/EpiList/EpiList Final revised.csv"
 ---
 
 ## Scope
@@ -480,5 +482,310 @@ if (nrow(annual_records) > 0) {
   }
 } else {
   cat("No records have a usable collection year.\n\n")
+}
+```
+
+## Stage 4: Taxonomic Coverage
+
+This section uses the full occurrence product. Species-based figures use the same formal species key as the accumulation curve. The family-by-country heat-map counts all records with both geographic and family information. 
+
+```{r}
+#| label: prepare-taxonomic-coverage
+#| echo: false
+
+formal_occurrences <- occurrence_summary |>
+  filter(taxonomic_group == "Formally named species") |>
+  select(species, source)
+
+species_record_counts <- formal_occurrences |>
+  count(species, name = "records", sort = TRUE) |>
+  arrange(desc(records), species) |>
+  mutate(
+    rank = row_number(), 
+    frequency = case_when(
+      records == 1L ~ "Singleton", 
+      records == 2L ~ "Doubleton", 
+      TRUE ~ "3 or more records"
+    )
+  )
+```
+
+### Records per Species
+
+Species are ordered from highest to lowest record count. The vertical axis is logarithmic. Singletons and doubletons have one and two records, respectively. 
+
+```{r}
+#| label: fig-species-rank
+#| fig-cap: "Records per formally named species, ranked by record count."
+#| fig-width: 9
+#| fig-height: 4.5
+#| echo: false
+#| results: asis
+
+if (nrow(species_record_counts) > 0) {
+  frequency_colors <- c(
+    "3 or more records" = "#6A5A8F",
+    Doubleton = "#7FA4C8",
+    Singleton = "#D08AB6"
+  )
+  rank_caption <- sprintf(
+    "%s species, including %s singletons and %s doubletons.",
+    scales::comma(nrow(species_record_counts)),
+    scales::comma(sum(species_record_counts$records == 1L)),
+    scales::comma(sum(species_record_counts$records == 2L))
+  )
+  print(
+    ggplot(species_record_counts, aes(rank, records, colour = frequency)) +
+      geom_point(size = 1.2) +
+      scale_colour_manual(values = frequency_colors, breaks = names(frequency_colors)) +
+      scale_x_continuous(labels = scales::label_comma()) +
+      scale_y_log10(labels = scales::label_comma()) +
+      labs(x = "Species rank", y = "Records per species (log scale)",
+           colour = NULL, caption = rank_caption) +
+      plot_theme
+  )
+} else {
+  cat("No formally named species are available for the rank curve.\n\n")
+}
+```
+
+### Unique and Shared Species by Source Group
+
+Each intersection bar counts species observed in exactly the indicated combination of the four source groups. A single filled dot marks species recorded in only that group among those four. The Repository group includes all contributing repositories as classified in EpIG-DB. 
+
+```{r}
+#| label: fig-species-source-overlap
+#| fig-cap: "Unique and shared formally named species across the four source groups."
+#| fig-width: 10
+#| fig-height: 5.5
+#| echo: false
+#| results: asis
+
+source_groups <- setdiff(names(source_colors), "Other or missing")
+source_membership <- formal_occurrences |>
+  filter(source %in% source_groups) |>
+  distinct(species, source) |>
+  mutate(source = factor(source, levels = source_groups), present = 1L) |>
+  pivot_wider(names_from = source, values_from = present, 
+              names_expand = TRUE, values_fill = 0L)
+
+if (nrow(source_membership) > 0 && requireNamespace("UpSetR", quietly = TRUE)) {
+  print(
+    UpSetR::upset(
+      as.data.frame(select(source_membership, all_of(source_groups))),
+      sets = source_groups,
+      keep.order = TRUE,
+      nintersects = NA,
+      order.by = "freq",
+      mainbar.y.label = "Species in intersection",
+      sets.x.label = "Species per source",
+      main.bar.color = palette_epig[6],
+      sets.bar.color = palette_epig[2],
+      matrix.color = palette_epig[7],
+      shade.color = palette_epig[1]
+    )
+  )
+} else if (nrow(source_membership) == 0) {
+  cat("No formally named species are assigned to the four source groups.\n\n")
+} else {
+  cat("Install the R package UpSetR to include the source overlap figure.\n\n")
+}
+```
+
+### Records by Family and Country
+
+For readability, the heat-map displays up to 25 families and 25 countries ranked separately by total records with both fields present. A pale tile marks a combination with zero records in the selected families and countries. The color scale is logarithmic for positive counts. 
+
+```{r}
+#| label: fig-family-country
+#| fig-cap: "Occurrence counts by family and country for the most represented families and countries."
+#| fig-width: 10
+#| fig-height: 8
+#| echo: false
+#| results: asis
+
+country_fields <- intersect(c("country", "countryCode"), names(occurrences))
+family_country_counts <- tibble(family = character(), country = character(), records = integer())
+if (length(country_fields) > 0 && "family" %in% names(occurrences)) {
+  family_country_counts <- occurrences |>
+    transmute(
+      family = str_to_sentence(normalize_name(.data$family)),
+      country = na_if(str_squish(as.character(.data[[country_fields[1]]])), "")
+    ) |>
+    filter(!is.na(family), !is.na(country)) |>
+    count(family, country, name = "records")
+}
+
+if (nrow(family_country_counts) > 0) {
+  top_families <- family_country_counts |>
+    count(family, wt = records, sort = TRUE) |>
+    slice_head(n = 25) |>
+    pull(family)
+  top_countries <- family_country_counts |>
+    count(country, wt = records, sort = TRUE) |>
+    slice_head(n = 25) |>
+    pull(country)
+  heatmap_data <- family_country_counts |>
+    filter(family %in% top_families, country %in% top_countries) |>
+    complete(family = top_families, country = top_countries, fill = list(records = 0L)) |>
+    mutate(
+      family = factor(family, levels = rev(top_families)),
+      country = factor(country, levels = top_countries),
+      positive_records = na_if(records, 0L)
+    )
+
+  print(
+    ggplot(heatmap_data, aes(country, family, fill = positive_records)) +
+      geom_tile(colour = "white", linewidth = 0.2) +
+      scale_fill_gradientn(
+        colours = palette_epig[c(2, 3, 6, 7)], transform = "log10",
+        na.value = palette_epig[1], labels = scales::label_comma()
+      ) +
+      labs(x = "Country", y = NULL, fill = "Records",
+           caption = "Pale blue tiles represent zero records.") +
+      plot_theme +
+      theme(axis.text.x = element_text(angle = 55, hjust = 1),
+            panel.grid = element_blank())
+  )
+} else {
+  cat("No records have both family and country information in the available fields.\n\n")
+}
+```
+
+### Coverage Relative to EpiList
+
+Coverage is the percentage of distinct EpiList species in a family with at least one formal occurrence, joined on the normalized species name. Families with no matching occurrence are included at zero percent. Taxonomic names should use the same accepted names across both inputs for the name-based match. 
+
+```{r}
+#| label: prepare-epilist
+#| echo: false
+
+epilist <- NULL
+epilist_note <- "Set epilist_csv to the project checklist CSV to include EpiList results."
+
+if (!is.null(params$epilist_csv) && nzchar(params$epilist_csv)) {
+  epilist_path <- path.expand(params$epilist_csv)
+  if (!fs::is_absolute_path(epilist_path)) {
+    epilist_path <- here::here(epilist_path)
+  }
+  if (!file.exists(epilist_path)) {
+    epilist_note <- sprintf("EpiList CSV was unavailable at %s.", params$epilist_csv)
+  } else {
+    header <- readLines(epilist_path, n = 1L, warn = FALSE)
+    semicolon_export <- any(grepl(";", header, fixed = TRUE))
+    checklist <- readr::read_delim(
+      epilist_path,
+      delim = if (semicolon_export) ";" else ",",
+      locale = readr::locale(encoding = if (semicolon_export) "Windows-1252" else "UTF-8"),
+      col_types = readr::cols(.default = readr::col_character()),
+      name_repair = "unique_quiet",
+      show_col_types = FALSE
+    )
+    names(checklist) <- tolower(trimws(names(checklist)))
+    if (!all(c("species", "family") %in% names(checklist))) {
+      epilist_note <- "The EpiList CSV needs columns named species and family."
+    } else {
+      if (!"epiphyte_category" %in% names(checklist)) {
+        checklist$epiphyte_category <- rep(NA_character_, nrow(checklist))
+      }
+      if (!"hemi" %in% names(checklist)) {
+        checklist$hemi <- rep(NA_character_, nrow(checklist))
+      }
+      
+      epilist <- checklist |>
+        transmute(
+          species = normalize_name(.data$species),
+          family = str_to_sentence(normalize_name(.data$family)),
+          category = normalize_name(.data$epiphyte_category),
+          hemi = na_if(str_squish(.data$hemi), "")
+        ) |>
+        filter(!is.na(species), !is.na(family)) |>
+        distinct()
+        epilist_note <- "EpiList has no usable species and family pairs."
+    }
+  }
+}
+```
+
+```{r}
+#| label: fig-epilist-coverage
+#| fig-cap: "Share of Epilist species with at least one EpIG-DB occurrence, by checklist family."
+#| fig-width: 12
+#| fig-height: 9
+#| echo: false
+#| results: asis
+
+if (!is.null(epilist) && nrow(epilist) > 0) {
+  epilist_coverage <- epilist |>
+    distinct(family, species) |>
+    mutate(observed = species %in% species_record_counts$species) |>
+    group_by(family) |>
+    summarise(listed = n(), recorded = sum(observed), coverage = recorded / listed,
+              .groups = "drop") |>
+    arrange(desc(coverage), family) |>
+    mutate(panel = (row_number() - 1L) %/% 28L + 1L,
+           family = factor(family, levels = rev(family)))
+
+  print(
+    ggplot(epilist_coverage, aes(coverage, family)) +
+      geom_col(fill = palette_epig[6]) +
+      geom_point(colour = palette_epig[7], size = 1.2) +
+      facet_wrap(vars(panel), scales = "free_y") +
+      scale_x_continuous(labels = scales::label_percent(), limits = c(0, 1)) +
+      labs(x = "EpiList species with occurrences", y = NULL) +
+      plot_theme +
+      theme(strip.text = element_blank())
+  )
+} else {
+  cat(epilist_note, "\n\n")
+}
+```
+
+### Epiphyte Categories by Family
+
+The figure displays counts of observed checklist species by epiphyte category for up to 25 families with the most categorized observed species. A species listed in more than one category contributes to each of its categories. 
+
+```{r}
+#| label: fig-epilist-categories
+#| fig-cap: "Epiphyte categories of observed EpiList species by family."
+#| fig-width: 9
+#| fig-height: 8
+#| echo: false
+#| results: asis
+
+if (!is.null(epilist) && nrow(epilist) > 0) {
+  has_categories <- any(!is.na(epilist$category))
+  life_form_field <- if (has_categories) "category" else "hemi"
+  legend_title <- if (has_categories) "Epiphyte category" else "EpiList Hemi flag"
+  observed_categories <- epilist |>
+    filter(species %in% species_record_counts$species) |>
+    distinct(family, species, category = .data[[life_form_field]]) |>
+    filter(!is.na(category))
+
+  if (nrow(observed_categories) > 0) {
+    top_category_families <- observed_categories |>
+      distinct(family, species) |>
+      count(family, sort = TRUE) |>
+      slice_head(n = 25) |>
+      pull(family)
+    category_counts <- observed_categories |>
+      filter(family %in% top_category_families) |>
+      count(family, category, name = "species") |>
+      mutate(family = factor(family, levels = rev(top_category_families)))
+    category_colors <- grDevices::colorRampPalette(palette_epig[c(6, 2, 5, 4, 7)])(
+      n_distinct(category_counts$category)
+    )
+
+    print(
+      ggplot(category_counts, aes(species, family, fill = category)) +
+        geom_col() +
+        scale_fill_manual(values = category_colors) +
+        scale_x_continuous(labels = scales::label_comma()) +
+        labs(x = "Observed species", y = NULL, fill = legend_title) +
+        plot_theme
+    )
+  } else {
+    cat(sprintf("No observed checklist species have a value for %s.\n\n", legend_title))
+  }
 }
 ```
